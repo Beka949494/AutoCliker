@@ -1,3 +1,4 @@
+
 package com.example.autoclicker
 
 import android.accessibilityservice.AccessibilityService
@@ -11,20 +12,21 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.view.View
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.EditText
 import android.widget.Button
-import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
 
 class ClickService : AccessibilityService() {
 
     private lateinit var wm: WindowManager
     private var panel: View? = null
     private var running = false
-    private var lastSignature = ""
     private var lastTap = 0L
+
+    private val seenOrders = LinkedHashSet<String>()
 
     private val prefs by lazy {
         getSharedPreferences("autoclicker", MODE_PRIVATE)
@@ -35,7 +37,14 @@ class ClickService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+
+        val saved = prefs.getStringSet("seen_orders", emptySet()) ?: emptySet()
+        seenOrders.addAll(saved)
+
+        running = prefs.getBoolean("running", false)
+
         showPanel()
     }
 
@@ -112,12 +121,13 @@ class ClickService : AccessibilityService() {
         }
 
         buttons.addView(start, LinearLayout.LayoutParams(0, dp(34), 1f))
+
         buttons.addView(stop, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
             leftMargin = dp(5)
         })
 
         val status = TextView(this).apply {
-            text = if (prefs.getBoolean("running", false)) "● ON" else "● OFF"
+            text = if (running) "● ON" else "● OFF"
             textSize = 10f
             gravity = Gravity.CENTER
             setTextColor(Color.LTGRAY)
@@ -131,7 +141,8 @@ class ClickService : AccessibilityService() {
 
         save.setOnClickListener {
             val value = price.text.toString().toLongOrNull()
-            if (value != null && value >= 0) {
+
+            if (value != null && value >= 1) {
                 prefs.edit().putLong("min_price", value).apply()
                 status.text = "● Баға сақталды"
             } else {
@@ -142,7 +153,6 @@ class ClickService : AccessibilityService() {
         start.setOnClickListener {
             prefs.edit().putBoolean("running", true).apply()
             running = true
-            lastSignature = ""
             status.text = "● ON"
             status.setTextColor(Color.GREEN)
         }
@@ -166,7 +176,6 @@ class ClickService : AccessibilityService() {
             y = dp(100)
         }
 
-        // Панельді header арқылы жылжыту
         header.setOnTouchListener(object : View.OnTouchListener {
             var startX = 0
             var startY = 0
@@ -216,17 +225,35 @@ class ClickService : AccessibilityService() {
             .filter { it.price >= prefs.getLong("min_price", 1L) }
             .minByOrNull { it.bounds.top } ?: return
 
-        val signature = "${topOrder.text}|${topOrder.price}|${topOrder.bounds.top}"
+        val signature = makeSignature(topOrder.text, topOrder.price)
 
-        if (signature == lastSignature) return
+        if (signature in seenOrders) return
 
         val now = System.currentTimeMillis()
         if (now - lastTap < 1200) return
 
-        lastSignature = signature
+        seenOrders.add(signature)
+
+        while (seenOrders.size > 500) {
+            seenOrders.remove(seenOrders.first())
+        }
+
+        prefs.edit()
+            .putStringSet("seen_orders", HashSet(seenOrders))
+            .apply()
+
         lastTap = now
 
         tapCard(topOrder.bounds)
+    }
+
+    private fun makeSignature(text: String, price: Long): String {
+        val normalized = text
+            .lowercase()
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        return "$normalized|$price"
     }
 
     data class Order(
@@ -276,7 +303,8 @@ class ClickService : AccessibilityService() {
             val bounds = Rect()
             parent.getBoundsInScreen(bounds)
 
-            if (bounds.width() >= resources.displayMetrics.widthPixels * 0.70 &&
+            if (
+                bounds.width() >= resources.displayMetrics.widthPixels * 0.70 &&
                 bounds.height() > dp(60) &&
                 bounds.height() < dp(500)
             ) {
@@ -306,8 +334,13 @@ class ClickService : AccessibilityService() {
     private fun getNodeText(node: AccessibilityNodeInfo): String {
         val result = StringBuilder()
 
-        node.text?.let { result.append(it).append(" ") }
-        node.contentDescription?.let { result.append(it).append(" ") }
+        node.text?.let {
+            result.append(it).append(" ")
+        }
+
+        node.contentDescription?.let {
+            result.append(it).append(" ")
+        }
 
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
@@ -349,6 +382,7 @@ class ClickService : AccessibilityService() {
             } catch (_: Exception) {
             }
         }
+
         panel = null
         super.onDestroy()
     }
